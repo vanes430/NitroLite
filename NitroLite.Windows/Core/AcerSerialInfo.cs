@@ -36,7 +36,7 @@ public static class AcerSerialInfo
             {
                 using (obj)
                 {
-                    var raw = obj["SerialNumber"]?.ToString()?.Trim();
+                    var raw = obj[nameof(SerialNumber)]?.ToString()?.Trim();
                     if (string.IsNullOrWhiteSpace(raw))
                         continue;
 
