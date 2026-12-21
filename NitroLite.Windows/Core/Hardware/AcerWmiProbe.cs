@@ -365,7 +365,7 @@ public static class AcerWmiProbe
             scope.Connect();
             using var searcher = new ManagementObjectSearcher(
                 scope,
-                new ObjectQuery("SELECT * FROM meta_class WHERE __CLASS LIKE 'Acer%'"));
+                new ObjectQuery("SELECT * FROM meta_class WHERE __CLASS LIKE 'Acer%' OR __CLASS = 'BatteryControl'"));
             using var classes = searcher.Get();
             foreach (ManagementClass cls in classes)
             {

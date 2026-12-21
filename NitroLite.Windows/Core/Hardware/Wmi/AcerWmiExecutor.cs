@@ -53,7 +53,7 @@ public sealed class AcerWmiExecutor : IWmiExecutor
     /// </para>
     /// </summary>
     private static readonly string[] BatteryGetMethods =
-        { "GetBatteryHealthControl", "GetBatteryHealth", "GetBatteryCare", "GetBatteryChargeMode" };
+        { "GetBatteryHealthControlStatus", "GetBatteryHealthControl", "GetBatteryHealth", "GetBatteryCare", "GetBatteryChargeMode" };
 
     private static readonly string[] BatterySetMethods =
         { "SetBatteryHealthControl", "SetBatteryHealth", "SetBatteryCare", "SetBatteryChargeMode" };
@@ -1034,7 +1034,7 @@ public sealed class AcerWmiExecutor : IWmiExecutor
             var scope = new ManagementScope(WmiNamespace);
             scope.Connect();
             using var searcher = new ManagementObjectSearcher(
-                scope, new ObjectQuery("SELECT * FROM meta_class WHERE __CLASS LIKE 'Acer%'"));
+                scope, new ObjectQuery("SELECT * FROM meta_class WHERE __CLASS LIKE 'Acer%' OR __CLASS = 'BatteryControl'"));
             using var classes = searcher.Get();
             foreach (ManagementClass cls in classes)
             {
