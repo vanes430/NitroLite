@@ -474,8 +474,36 @@ public sealed class AcerWmiExecutor : IWmiExecutor
                     return WmiOperationResult.NotSupported("WMID_GUID5 exposes no known charge-limit setter");
 
                 using var inParams = battery.GetMethodParameters(method);
-                SetBatteryInput(inParams, (byte)mode);
+                bool isHealthControl = HasProperty(inParams, "uBatteryNo") &&
+                                       HasProperty(inParams, "uFunctionMask") &&
+                                       HasProperty(inParams, "uFunctionStatus");
+                if (isHealthControl)
+                {
+                    inParams["uBatteryNo"] = (byte)1;
+                    inParams["uFunctionMask"] = (byte)1;
+                    inParams["uFunctionStatus"] = mode == BatteryChargeMode.Optimized80 ? (byte)1 : (byte)0;
+                    if (HasProperty(inParams, "uReservedIn"))
+                        inParams["uReservedIn"] = new byte[5];
+                }
+                else
+                {
+                    SetBatteryInput(inParams, (byte)mode);
+                }
                 using var outParams = battery.InvokeMethod(method, inParams, null);
+
+                BatteryChargeMode? readBack;
+                if (isHealthControl)
+                {
+                    var retObj = outParams?["uReturn"];
+                    var retCode = retObj != null ? Convert.ToUInt32(retObj, CultureInfo.InvariantCulture) : 0u;
+                    if (retCode != 0)
+                        return WmiOperationResult.Failed($"BatteryControl.SetBatteryHealthControl returned uReturn={retCode}");
+                    readBack = mode;
+                }
+                else
+                {
+                    readBack = ReadBatteryAnswer(outParams);
+                }
 
                 // No status check here: WMID_GUID5 answers the mode it now holds, not a status code, so the low byte
                 // of a scalar answer and byte 0 of a buffer answer are the mode itself. Reading that as a status made
@@ -484,7 +512,7 @@ public sealed class AcerWmiExecutor : IWmiExecutor
                 {
                     ["method"] = method,
                     ["batteryLimit"] = mode.ToString(),
-                    ["readBack"] = ReadBatteryAnswer(outParams)?.ToString()
+                    ["readBack"] = readBack?.ToString()
                 });
             }
             catch (Exception ex)
@@ -1273,6 +1301,22 @@ public sealed class AcerWmiExecutor : IWmiExecutor
             if (method == null) return null;
 
             using var inParams = battery.GetMethodParameters(method);
+            if (HasProperty(inParams, "uBatteryNo") && HasProperty(inParams, "uFunctionQuery"))
+            {
+                inParams["uBatteryNo"] = (byte)1;
+                inParams["uFunctionQuery"] = (byte)1;
+                if (HasProperty(inParams, "uReserved"))
+                    inParams["uReserved"] = new byte[5];
+                using var healthOut = battery.InvokeMethod(method, inParams, null);
+                if (healthOut?["uFunctionStatus"] is byte[] statusBytes && statusBytes.Length > 0)
+                {
+                    return statusBytes[0] != 0
+                        ? BatteryChargeMode.Optimized80
+                        : BatteryChargeMode.Full;
+                }
+                return null;
+            }
+
             SetBatteryInput(inParams, 0);
             using var outParams = battery.InvokeMethod(method, inParams, null);
             return ReadBatteryAnswer(outParams);
@@ -1289,6 +1333,16 @@ public sealed class AcerWmiExecutor : IWmiExecutor
     /// scalar parameter. The two are told apart by the parameter's type rather than by the method name, because the
     /// name has shipped under both shapes.
     /// </summary>
+    private static bool HasProperty(ManagementBaseObject parameters, string name)
+    {
+        foreach (PropertyData property in parameters.Properties)
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private static void SetBatteryInput(ManagementBaseObject parameters, byte mode)
     {
         foreach (PropertyData property in parameters.Properties)
