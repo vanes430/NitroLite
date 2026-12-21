@@ -497,7 +497,7 @@ public sealed class AcerWmiExecutor : IWmiExecutor
                     var retObj = outParams?["uReturn"];
                     var retCode = retObj != null ? Convert.ToUInt32(retObj, CultureInfo.InvariantCulture) : 0u;
                     if (retCode != 0)
-                        return WmiOperationResult.Failed($"BatteryControl.SetBatteryHealthControl returned uReturn={retCode}");
+                        return WmiOperationResult.StatusError($"BatteryControl.SetBatteryHealthControl returned uReturn={retCode}");
                     readBack = mode;
                 }
                 else
@@ -1306,8 +1306,10 @@ public sealed class AcerWmiExecutor : IWmiExecutor
                 inParams["uBatteryNo"] = (byte)1;
                 inParams["uFunctionQuery"] = (byte)1;
                 if (HasProperty(inParams, "uReserved"))
-                    inParams["uReserved"] = new byte[5];
+                    inParams["uReserved"] = new byte[2];
                 using var healthOut = battery.InvokeMethod(method, inParams, null);
+                if (healthOut?["uReturn"] is byte[] retBytes && retBytes.Length > 0 && retBytes[0] != 0)
+                    return null;
                 if (healthOut?["uFunctionStatus"] is byte[] statusBytes && statusBytes.Length > 0)
                 {
                     return statusBytes[0] != 0
