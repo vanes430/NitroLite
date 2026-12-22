@@ -1958,6 +1958,12 @@ public sealed class HybridHardwareController : IHardwareController, ILightingEle
         return await _agent.GetBacklightTimeoutAsync().ConfigureAwait(false);
     }
 
+    public async Task<int?> GetKeyboardBrightnessLevelAsync()
+    {
+        var (reached, value) = await TryWmiAsync(w => w.GetKeyboardBrightnessLevelAsync(), mayStart: false).ConfigureAwait(false);
+        return reached ? value : null;
+    }
+
     /// <summary>
     /// The same rule for the write: a refusal from the selector is not the last word while the service is still there
     /// to be asked.

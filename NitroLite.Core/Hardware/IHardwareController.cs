@@ -196,6 +196,9 @@ public interface IHardwareController : IDisposable
     /// <summary>True when the backlight turns itself off after 30 seconds, null when the keyboard did not answer.</summary>
     Task<bool?> GetBacklightTimeoutAsync();
 
+    /// <summary>Live keyboard backlight brightness level (0..9) reported by firmware, or null when unavailable.</summary>
+    Task<int?> GetKeyboardBrightnessLevelAsync() => Task.FromResult<int?>(null);
+
     /// <summary>Enables or disables the 30-second backlight timeout.</summary>
     Task<bool> SetBacklightTimeoutAsync(bool enable30s);
 

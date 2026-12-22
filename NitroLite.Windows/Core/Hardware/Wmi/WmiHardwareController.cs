@@ -1080,6 +1080,16 @@ public sealed class WmiHardwareController : IHardwareController, IBatteryLimitWr
         return ReadNullableBool(data, "enabled");
     }
 
+    public async Task<int?> GetKeyboardBrightnessLevelAsync()
+    {
+        var response = await SendAsync(WmiWorkerCommand.GetBacklightTimeout).ConfigureAwait(false);
+        if (response is not { Ok: true } || response.Data is not JsonObject data) return null;
+        var percent = ReadInt(data, "brightness");
+        return percent is >= 0 and <= 100
+            ? AcerWmiProtocol.BrightnessPercentToLevel(percent.Value)
+            : null;
+    }
+
     /// <summary>
     /// Writes the 30-second backlight timeout and reads it back, as every control with a getter is. A firmware that
     /// answers status 0 still needs to report the requested timeout state.
