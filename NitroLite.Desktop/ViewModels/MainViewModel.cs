@@ -1670,6 +1670,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (IsLightingPage)
             {
                 _ = RefreshBacklightTimeoutAsync();
+                _ = RefreshKeyboardBrightnessAsync();
 
                 // The deck follows the colour the keyboard is painting, and the colour kept moving while another page
                 // was up: the picture is rebuilt here rather than waiting for the next tick.
@@ -3784,7 +3785,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // keyboard has to move with it rather than waiting for a click on the page. Only while that page is the one on
         // screen - the picture is the same four colours the write above already worked out, and a second evaluation of
         // two ramps per tick for a card nobody is looking at is work with no reader.
-        if (IsLightingPage) RefreshDeckPreview();
+        if (IsLightingPage)
+        {
+            RefreshDeckPreview();
+
+            // Sync keyboard brightness changed externally (e.g. Fn+F9 / Fn+F10) every ~2 ticks only while the
+            // window is actually on screen (never in the tray).
+            if (_isWindowDisplayed && (++_brightnessSyncTick & 1) == 0)
+                _ = RefreshKeyboardBrightnessAsync();
+        }
     }
 
     /// <summary>
@@ -5521,6 +5530,46 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // Never touched means the switch is showing its default, and that default is what the page is claiming.
         var choice = _settings.BacklightTimeoutEnabled ?? _backlightTimeoutOn;
         await WriteBacklightTimeoutAsync(choice, quiet: true, revertOnFailure: false).ConfigureAwait(true);
+    }
+
+    private int _brightnessSyncTick;
+    private bool _brightnessSyncRunning;
+
+    /// <summary>
+    /// Reads the current keyboard brightness from firmware so external hotkey changes (Fn+F9 / Fn+F10)
+    /// are reflected in the slider without writing anything back to the EC.
+    /// </summary>
+    public async Task RefreshKeyboardBrightnessAsync()
+    {
+        if (_hardware == null || !LightingAvailable || _brightnessSyncRunning) return;
+        if (_writeGate.CurrentCount == 0 || _suppressWrite || IsLightingBlackedOut || ReactiveLightingEnabled) return;
+
+        _brightnessSyncRunning = true;
+        try
+        {
+            var lighting = await _hardware.GetLightingConfigAsync().ConfigureAwait(true);
+            if (lighting == null) return;
+            if (_writeGate.CurrentCount == 0 || _suppressWrite || IsLightingBlackedOut || ReactiveLightingEnabled) return;
+
+            var level = Math.Clamp(lighting.Brightness, 0, LightingLimits.MaxBrightnessLevel);
+            if (level == _brightnessLevel) return;
+
+            SyncControls(() => BrightnessLevel = level);
+            if (_settings.KeyboardLighting != null)
+            {
+                _settings.KeyboardLighting.Brightness = level;
+                SaveSettings();
+            }
+            RefreshDeckPreview();
+        }
+        catch
+        {
+            // Ignore transient firmware read failures during background UI sync.
+        }
+        finally
+        {
+            _brightnessSyncRunning = false;
+        }
     }
 
     public bool WinKeyLockAvailable => _capabilities.WinKeyLock;
@@ -8393,9 +8442,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// The overlay counts as on screen: a user in a game has the window hidden and the overlay on, which is exactly the
     /// case that reads the number.
     /// </remarks>
+    private bool _isWindowDisplayed;
+
     public void SetTelemetryDisplayed(bool onScreen)
     {
+        bool becameVisible = onScreen && !_isWindowDisplayed;
+        _isWindowDisplayed = onScreen;
         if (_monitor != null) _monitor.DisplayInUse = onScreen;
+
+        if (becameVisible && IsLightingPage)
+            _ = RefreshKeyboardBrightnessAsync();
     }
 
     /// <summary>
