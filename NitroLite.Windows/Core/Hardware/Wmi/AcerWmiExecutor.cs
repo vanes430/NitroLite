@@ -857,8 +857,14 @@ public sealed class AcerWmiExecutor : IWmiExecutor
             raw = null;
             dedicatedAnswer = $"GetFunction(0x{dedicated:X}) threw {Describe(ex)}";
         }
-        if (raw is 0x80000UL or 0x1E0000080000UL)
-            return new TimeoutReading(0x84, 0, raw == 0x1E0000080000UL, raw.Value);
+        if (raw is ulong dedicatedRaw &&
+            (dedicatedRaw & 0xFFFFFFFFUL) == 0x80000UL &&
+            (dedicatedRaw >> 48) == 0 &&
+            ((dedicatedRaw >> 32) & 0xFF) is var dedicatedBrightness && dedicatedBrightness <= 100 &&
+            ((dedicatedRaw >> 40) & 0xFF) is var dedicatedTimeout && dedicatedTimeout is 0 or 0x1E)
+        {
+            return new TimeoutReading(0x84, (int)dedicatedBrightness, dedicatedTimeout == 0x1E, dedicatedRaw);
+        }
         answers?.Add(dedicatedAnswer);
 
         var combined = AcerWmiProtocol.EncodeBacklightTimeoutGet(0);
