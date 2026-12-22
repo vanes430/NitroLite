@@ -1,43 +1,32 @@
-name: Release
+name: Build & Release Windows
 
-# A tag is the only thing that publishes. Nothing here runs on a branch push, so a
-# release can never be cut from a half-merged tree, and the binary users download is
-# the one this workflow built from the tag in public.
 on:
   push:
-    tags:
-      - 'v*'
-  # A dry run: started by hand from the Actions tab, it builds, tests and packages everything exactly like a release,
-  # and uploads the packages as workflow artifacts (so a .deb can be tried on a real machine), but creates no tag, no
-  # release and no upload. Every step that publishes is limited to tag pushes.
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
-# Two tags pushed at once must not race for the same release.
 concurrency:
-  group: release-${{ github.ref }}
+  group: windows-release
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build, test and publish
+  build-and-release:
+    name: Build & Release (Windows x64)
     runs-on: windows-latest
-    env:
-      TAG: ${{ github.ref_name }}
     steps:
-      - name: Check out the tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          # git describe needs the tags, and the release notes are built from the log.
           fetch-depth: 0
+          filter: blob:none
 
-      - name: Set up .NET 10
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
         with:
-          # The exact SDK in global.json, the one local builds use too, so the analyzers that turn warnings into errors
-          # are the same here and on a developer's machine. Moving to a newer SDK is a one-line change to that file.
           global-json-file: global.json
           cache: true
           cache-dependency-path: |
@@ -46,303 +35,53 @@ jobs:
             NitroLite.Desktop/NitroLite.Desktop.csproj
             NitroLite.Tests/NitroLite.Tests.csproj
 
-      - name: Read the version from the project file
-        id: version
+      - name: Compute next build tag
+        id: tag
         shell: pwsh
         run: |
-          [xml]$proj = Get-Content NitroLite.Desktop/NitroLite.Desktop.csproj
-          $version = ($proj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1)
-          if (-not $version) { throw 'Version not found in NitroLite.Desktop.csproj' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "NitroLite.Desktop.csproj says $version, the tag says $env:TAG"
-
-      - name: Check the tag is on main
-        if: github.event_name == 'push'
-        shell: bash
-        # A tag pushed from a local branch would publish code that never went through main's CI. Only a commit main
-        # already contains may be released.
-        run: |
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$TAG ($GITHUB_SHA) is not on main. Merge it first, then tag the merged commit."
-            exit 1
-          fi
-
-      - name: Check the tag matches the project version
-        if: github.event_name == 'push'
-        shell: pwsh
-        run: |
-          $tag = $env:TAG.TrimStart('v', 'V')
-          $version = '${{ steps.version.outputs.version }}'
-          if ($tag -ne $version) {
-            throw "Tag $env:TAG does not match <Version>$version</Version> in NitroLite.Desktop.csproj. Bump the project file and retag, or delete the tag."
-          }
-          Write-Host "Tag and project version agree: $version"
-
-      - name: Test
-        # The packaging script runs the same suite unless it is told not to. Running it
-        # here instead keeps the result visible as its own step, and runs it only once.
-        run: dotnet test NitroLite.Tests/NitroLite.Tests.csproj -c Release --nologo -v q
-
-      - name: Package
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/publish-release.ps1 -SkipTests
-
-      - name: Write the SHA-256 file
-        id: package
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $zip = "artifacts/NitroLite-v$version-win-x64.zip"
-          if (-not (Test-Path $zip)) { throw "The packaging script did not produce $zip" }
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-          # sha256sum format, so `sha256sum -c` and Get-FileHash agree on the same file.
-          "$hash  NitroLite-v$version-win-x64.zip" | Set-Content "$zip.sha256" -Encoding ascii
-          "zip=$zip" >> $env:GITHUB_OUTPUT
-          "sha256=$hash" >> $env:GITHUB_OUTPUT
-          Write-Host "SHA-256 $hash"
-
-      - name: Upload the package as a workflow artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: NitroLite-v${{ steps.version.outputs.version }}-win-x64
-          path: |
-            artifacts/NitroLite-v${{ steps.version.outputs.version }}-win-x64.zip
-            artifacts/NitroLite-v${{ steps.version.outputs.version }}-win-x64.zip.sha256
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Build the release notes
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $hash = '${{ steps.package.outputs.sha256 }}'
-          # Backticks are escape characters inside a double-quoted here-string, so inline
-          # code ticks are built from a variable instead of being written literally.
-          ${tick} = [char]96
-
-          # A curated CHANGELOG.md section wins over the raw commit log: the log is a list of
-          # commit subjects, which is not what a user wants to read. The log stays as the
-          # fallback, so a tag without an entry still publishes something true.
-          $changes = $null
-          if (Test-Path 'CHANGELOG.md') {
-            $lines = Get-Content 'CHANGELOG.md' -Encoding UTF8
-            # Built by concatenation: "$" inside a double-quoted pattern is a variable reference.
-            $heading = '^##\s+\[?v?' + [regex]::Escape($version) + '\]?(\s|$)'
-            $start = -1
-            for ($i = 0; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -match $heading) { $start = $i + 1; break }
-            }
-            if ($start -ge 0) {
-              $body = New-Object System.Collections.Generic.List[string]
-              for ($i = $start; $i -lt $lines.Count; $i++) {
-                if ($lines[$i] -match '^##\s') { break }
-                $body.Add($lines[$i])
-              }
-              $text = ($body -join [char]10).Trim()
-              if ($text) {
-                $changes = $text
-                Write-Host "Release notes taken from the CHANGELOG.md section for $version."
-              }
+          $tags = git tag -l "build.*"
+          $max = 0
+          foreach ($t in $tags) {
+            if ($t -match '^build\.(\d+)$') {
+              $n = [int]$matches[1]
+              if ($n -gt $max) { $max = $n }
             }
           }
+          $next = $max + 1
+          $tagName = "build.$next"
+          "name=$tagName" >> $env:GITHUB_OUTPUT
+          "number=$next" >> $env:GITHUB_OUTPUT
+          Write-Host "Next release tag: $tagName"
 
-          if (-not $changes) {
-            Write-Host "No CHANGELOG.md section for $version; falling back to the commit log."
-            $previous = git describe --tags --abbrev=0 "$env:TAG^" 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $previous) { $previous = $null }
-            $range = if ($previous) { "$previous..$env:TAG" } else { $env:TAG }
-            # git log returns one string per commit; joining with a space would flatten the
-            # whole changelog into a single line.
-            $changes = (git log $range --no-merges --pretty=format:'- %s (%h)') -join [char]10
-            if (-not $changes) { $changes = '- No commits recorded for this tag.' }
-          }
-
-          $notes = @"
-          ## What changed
-
-          $changes
-
-          ---
-
-          **SHA-256 (${tick}NitroLite-v$version-win-x64.zip${tick}):** ${tick}$hash${tick} *(checksums for every asset are attached as ${tick}.sha256${tick} files below)*
-          "@
-
-          # Written without a BOM: gh would otherwise carry it into the release body.
-          [IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $notes, (New-Object Text.UTF8Encoding $false))
-          Write-Host $notes
-
-      - name: Publish the GitHub Release
-        if: github.event_name == 'push'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish Windows x64
         run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $zip = "artifacts/NitroLite-v$version-win-x64.zip"
-          $tag = "v$version"
-          # A re-run of the same tag finds the release already published. Replacing the assets and the notes keeps
-          # the run idempotent instead of failing on "release already exists" and leaving the Linux job unrun.
-          gh release view $tag --json tagName 2>$null | Out-Null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $zip "$zip.sha256" --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Could not replace the assets of $tag." }
-            gh release edit $tag --notes-file release-notes.md
-            if ($LASTEXITCODE -ne 0) { throw "Could not update the notes of $tag." }
-          } else {
-            # --verify-tag refuses to invent a tag that is not on the remote.
-            gh release create $tag $zip "$zip.sha256" `
-              --title "NitroLite v$version" `
-              --notes-file release-notes.md `
-              --verify-tag
-            if ($LASTEXITCODE -ne 0) { throw "Could not publish $tag." }
-          }
+          dotnet publish NitroLite.Desktop/NitroLite.Desktop.csproj `
+            -c Release `
+            -f net10.0-windows `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:PublishTrimmed=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o publish/win-x64 `
+            --nologo
+        shell: pwsh
 
-      - name: Summarise
-        if: always()
+      - name: Package zip
         shell: pwsh
         run: |
-          $version = '${{ steps.version.outputs.version }}'
-          @"
-          ### NitroLite v$version
+          $tag = "${{ steps.tag.outputs.name }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path publish/win-x64/* -DestinationPath "dist/NitroLite-$tag-win-x64.zip" -Force
 
-          | | |
-          |---|---|
-          | Tag | ${env:TAG} |
-          | Package | NitroLite-v$version-win-x64.zip |
-          | SHA-256 | ${{ steps.package.outputs.sha256 }} |
-          | Release | https://github.com/${{ github.repository }}/releases/tag/v$version |
-          "@ >> $env:GITHUB_STEP_SUMMARY
-
-  # The Linux build runs after the Windows one has created the release, and attaches its archive to it. Ordering it
-  # this way means the release notes and the Windows zip are already published when the Linux job starts, so a Linux
-  # failure leaves a usable release behind instead of an empty tag.
-  linux-package:
-    name: Linux package
-    runs-on: ubuntu-latest
-    needs: release
-    env:
-      # The steps below run under `set -u`, so an undefined TAG aborts the job before it builds anything.
-      TAG: ${{ github.ref_name }}
-    steps:
-      - name: Check out the tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up .NET 10
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          # The exact SDK in global.json, the one local builds use too, so the analyzers that turn warnings into errors
-          # are the same here and on a developer's machine. Moving to a newer SDK is a one-line change to that file.
-          global-json-file: global.json
-          cache: true
-          cache-dependency-path: |
-            NitroLite.Core/NitroLite.Core.csproj
-            NitroLite.Linux/NitroLite.Linux.csproj
-            NitroLite.Windows/NitroLite.Windows.csproj
-            NitroLite.Desktop/NitroLite.Desktop.csproj
-
-      - name: Read the version from the project file
-        id: version
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' NitroLite.Desktop/NitroLite.Desktop.csproj | head -1)
-          if [ -z "$version" ]; then echo "::error::Version not found in NitroLite.Desktop.csproj"; exit 1; fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "NitroLite.Desktop.csproj says $version, the tag says $TAG"
-
-      - name: Publish the self-contained single-file build
-        run: >
-          dotnet publish NitroLite.Desktop/NitroLite.Desktop.csproj
-          -c Release -f net10.0 -r linux-x64 --self-contained true -p:PublishSingleFile=true
-          -o staging/NitroLite-linux-x64 --nologo
-
-      - name: Assemble and verify the tarball
-        id: package
-        run: |
-          set -euo pipefail
-          APP=staging/NitroLite-linux-x64
-          VERSION='${{ steps.version.outputs.version }}'
-
-          # share/ rather than the top level: "nitrolite.desktop" and "NitroLite.Desktop" are the same name on a
-          # case-insensitive file system, and one of them is the executable.
-          mkdir -p "$APP/share"
-          install -m 755 packaging/linux/install.sh   "$APP/install.sh"
-          install -m 755 packaging/linux/uninstall.sh "$APP/uninstall.sh"
-          install -m 644 packaging/linux/nitrolite.desktop  "$APP/share/nitrolite.desktop"
-          install -m 644 packaging/linux/nitrolite.svg      "$APP/share/nitrolite.svg"
-          install -m 644 packaging/linux/99-nitrolite.rules "$APP/share/99-nitrolite.rules"
-          install -m 644 packaging/linux/nitrolite-helper.socket "$APP/share/nitrolite-helper.socket"
-          install -m 644 packaging/linux/nitrolite-helper.service.in "$APP/share/nitrolite-helper.service.in"
-          install -m 644 packaging/linux/io.github.canerztk8.nitrolite.policy "$APP/share/io.github.canerztk8.nitrolite.policy"
-          rm -f "$APP"/*.pdb
-
-          mkdir -p artifacts
-          TARBALL="artifacts/NitroLite-v$VERSION-linux-x64.tar.gz"
-          tar -czf "$TARBALL" -C staging NitroLite-linux-x64
-          ( cd artifacts && sha256sum "$(basename "$TARBALL")" > "$(basename "$TARBALL").sha256" )
-
-          # A broken script or a missing binary is a broken download, so both are checked before anything is uploaded.
-          bash -n "$APP/install.sh"
-          bash -n "$APP/uninstall.sh"
-          # Listed into a file first: `tar -tzf ... | grep -q` makes grep exit on the first match, and the SIGPIPE
-          # that gives tar fails the step under `set -o pipefail`.
-          tar -tzf "$TARBALL" > artifacts/contents.txt
-          grep -qx NitroLite-linux-x64/NitroLite.Desktop artifacts/contents.txt
-          grep -qx NitroLite-linux-x64/libSkiaSharp.so artifacts/contents.txt
-
-          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(cut -d' ' -f1 "$TARBALL.sha256")" >> "$GITHUB_OUTPUT"
-
-      - name: Build the .deb and .rpm
-        id: packages
-        run: |
-          set -euo pipefail
-          # The same script CI runs on every push, so the package that ships is the one CI installed.
-          bash packaging/linux/build-packages.sh '${{ steps.version.outputs.version }}' artifacts >> "$GITHUB_OUTPUT"
-
-      - name: Install the packages in clean Ubuntu and Fedora containers
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD/artifacts:/pkg:ro" -v "$PWD/packaging/linux:/t:ro" ubuntu:24.04 sh /t/test-package.sh deb
-          docker run --rm -v "$PWD/artifacts:/pkg:ro" -v "$PWD/packaging/linux:/t:ro" fedora:44 sh /t/test-package.sh rpm
-
-      - name: Upload the Linux packages as a workflow artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: NitroLite-v${{ steps.version.outputs.version }}-linux
-          path: |
-            ${{ steps.package.outputs.tarball }}
-            ${{ steps.packages.outputs.deb }}
-            ${{ steps.packages.outputs.rpm }}
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Attach the Linux package to the release
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" \
-            "${{ steps.package.outputs.tarball }}" \
-            "${{ steps.package.outputs.tarball }}.sha256" \
-            "${{ steps.packages.outputs.deb }}" \
-            "${{ steps.packages.outputs.deb }}.sha256" \
-            "${{ steps.packages.outputs.rpm }}" \
-            "${{ steps.packages.outputs.rpm }}.sha256" \
-            --clobber
-
-      - name: Summarise
-        if: always()
-        run: |
-          {
-            echo "### NitroLite Linux package"
-            echo ""
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Tag | $TAG |"
-            echo "| Archive | $(basename "${{ steps.package.outputs.tarball }}") |"
-            echo "| Debian/Ubuntu | $(basename "${{ steps.packages.outputs.deb }}") |"
-            echo "| Fedora/openSUSE | $(basename "${{ steps.packages.outputs.rpm }}") |"
-            echo "| SHA-256 | ${{ steps.package.outputs.sha256 }} |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: NitroLite ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: dist/NitroLite-${{ steps.tag.outputs.name }}-win-x64.zip
