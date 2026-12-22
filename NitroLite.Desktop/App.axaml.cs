@@ -238,21 +238,15 @@ public partial class App : Application, IDisposable
         {
             if (_nitroGate?.HandlePress() != true) return;
 
-            // The Acer service launches NitroSense a moment after the key, so a single close races that launch and
-            // the window ends up behind it. The sweep runs for a few seconds, and the window is raised again once it
-            // is done because NitroSense can take the foreground on its way out.
+            // The Acer service launches NitroSense a moment after the key, so a single close races that launch.
+            // Keep sweeping for a few seconds to close NitroSense quietly, without re-showing NitroLite after
+            // HandlePress() already raised it — otherwise minimizing NitroLite right after opening gets undone.
             //
             // Gated on the redirect switch, which is what "the key opens NitroLite and not NitroSense" means. With it
             // off the key still raises the window; NitroSense is simply left alone.
             if (_host?.ViewModel.RedirectNitroSenseEnabled != true) return;
 
-            _ = Task.Run(() =>
-            {
-                if (_nitroSense?.CloseFor(NitroSenseSuppressionWindow) == true)
-                {
-                    Dispatcher.UIThread.Post(ShowWindow);
-                }
-            });
+            _ = Task.Run(() => _nitroSense?.CloseFor(NitroSenseSuppressionWindow));
         });
 
     /// <summary>
