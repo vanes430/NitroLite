@@ -348,6 +348,22 @@ public sealed class AcerWmiExecutor : IWmiExecutor
 
             try
             {
+                // On AN515-58 (BIOS 2.21), SetGamingFanSpeed alone does not take the EC out of Auto/Max
+                // (and switching Operating Mode resets behavior back to Auto). Ensure both fans are in
+                // Custom/Custom (0x00C30009) before writing fixed speeds so Custom and Fan Curve actually apply.
+                var currentBehavior = InvokeGetter(gaming, "GetGamingFanBehavior", AcerWmiProtocol.FanBitmapBoth);
+                if (!currentBehavior.HasValue ||
+                    AcerWmiProtocol.DecodeFanBehavior(currentBehavior.Value) is not
+                    { Status: AcerWmiProtocol.StatusOk, Cpu: FanMode.Custom, Gpu: FanMode.Custom })
+                {
+                    var behStatus = InvokeSetter(gaming, "SetGamingFanBehavior",
+                        AcerWmiProtocol.EncodeFanBehavior(AcerWmiProtocol.FanBitmapBoth, FanMode.Custom, FanMode.Custom));
+                    if (!behStatus.HasValue)
+                        return WmiOperationResult.WmiFailed("SetGamingFanBehavior (custom) returned no status");
+                    if (behStatus.Value != AcerWmiProtocol.StatusOk)
+                        return WmiOperationResult.StatusError($"SetGamingFanBehavior (custom) status 0x{behStatus.Value:X2}");
+                }
+
                 var cpuStatus = InvokeSetter(gaming, "SetGamingFanSpeed",
                     AcerWmiProtocol.EncodeFanSpeed(AcerWmiProtocol.FanIdCpu, cpuPercent));
                 if (!cpuStatus.HasValue) return WmiOperationResult.WmiFailed("SetGamingFanSpeed (cpu) returned no status");

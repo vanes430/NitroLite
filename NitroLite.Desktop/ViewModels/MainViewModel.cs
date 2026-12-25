@@ -1993,25 +1993,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         foreach (var segment in FanSegments) segment.IsSelected = ReferenceEquals(segment, match);
         Raise(nameof(SelectedFanSegment));
         Raise(nameof(CurveEditorVisible));
+        Raise(nameof(CustomFanVisible));
     }
 
     private void ApplyFanSegment(FanSegmentKind kind)
     {
         if (kind == FanSegmentKind.Curve)
         {
+            var customCard = FanModes.FirstOrDefault(f => f.Mode == FanMode.Custom);
+            if (customCard != null) SyncControls(() => SelectedFanMode = customCard);
             CurveEnabled = true;
             return;
         }
 
         // Leaving the curve has to turn it off, or the curve keeps writing over the mode that was just chosen.
-        if (CurveEnabled) CurveEnabled = false;
-
         var mode = kind switch
         {
             FanSegmentKind.Max => FanMode.Max,
             FanSegmentKind.Custom => FanMode.Custom,
             _ => FanMode.Auto
         };
+
+        // Avoid a transient Custom write when moving straight from Curve to Auto or Max.
+        if (CurveEnabled)
+        {
+            if (mode == FanMode.Custom) CurveEnabled = false;
+            else SyncControls(() => CurveEnabled = false);
+        }
 
         var card = FanModes.FirstOrDefault(f => f.Mode == mode);
         if (card != null) SelectedFanMode = card;
@@ -3124,7 +3132,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>The custom-speed sliders only mean something in <see cref="FanMode.Custom"/>.</summary>
-    public bool CustomFanVisible => SelectedFanMode?.Mode == FanMode.Custom;
+    public bool CustomFanVisible => SelectedFanMode?.Mode == FanMode.Custom && !CurveEnabled;
 
     /// <summary>
     /// True while the fan curve loop is running. Exposed so the guarantee that it does not start before the capability
@@ -5382,7 +5390,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         $"{Labels.Gpu}: {GpuTemperatureText} | {GpuPowerText} | {GpuFrequencyText} | {GpuUsageText} | {VramText}";
 
     public string OsdRamLine =>
-        $"{Labels.SystemMemory}: {RamDetailText} | {Labels.FanRpm}: {CpuFanRpmText}";
+        $"{Labels.SystemMemory}: {RamDetailText} | {Labels.FanRpm}: {CpuFanRpmText} | {GpuFanRpmText}";
 
     /// <summary>Raised when the overlay's visibility or position changed, so the window can move or hide it.</summary>
     public event EventHandler? OsdChanged;
